@@ -24,6 +24,7 @@ import (
 	"time"
 
 	apianime "github.com/dst3v3n/api-anime"
+	"github.com/dst3v3n/api-anime/config"
 )
 
 var service *apianime.AnimeFlv
@@ -108,6 +109,116 @@ func handleLinks(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiError{"Faltan parámetros 'id' y/o 'episode'"})
 		return
 	}
+	episode, err := strconv.ParseUint(episodeStr, 10, 32)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{"'episode' debe ser un número"})
+		return
+	}
+
+	ctx, cancel := withTimeout()
+	defer cancel()
+
+	links, err := service.Links(ctx, id, uint(episode))
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, apiError{
+			"No se encontraron enlaces para '" + id + "' ep " + episodeStr + ": " + err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"provider": "animeflv",
+		"id":       id,
+		"episode":  episode,
+		"data":     links,
+	})
+}
+
+// GET /recent/animes
+func handleRecentAnime(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := withTimeout()
+	defer cancel()
+
+	result, err := service.RecentAnime(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, apiError{"Error obteniendo animes recientes: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"provider": "animeflv",
+		"data":     result,
+	})
+}
+
+// GET /recent/episodes
+func handleRecentEpisode(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := withTimeout()
+	defer cancel()
+
+	result, err := service.RecentEpisode(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, apiError{"Error obteniendo episodios recientes: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"provider": "animeflv",
+		"data":     result,
+	})
+}
+
+func parsePage(raw string) uint {
+	if raw == "" {
+		return 1
+	}
+	n, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil || n == 0 {
+		return 1
+	}
+	return uint(n)
+}
+
+// corsMiddleware permite requests desde cualquier origen (el PHP en
+// InfinityFree consume esto server-side, pero lo dejamos abierto por si
+// en algún momento se llama desde el navegador).
+func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func main() {
+	// Deshabilitamos el caché Redis/Valkey explícitamente: Render (plan free)
+	// no tiene un Redis corriendo, y NewAnimeFlv() hace panic si no puede
+	// conectar salvo que le digamos explícitamente que no lo use.
+	cfg := config.NewConfigWithDefaults().WithEnableCache(false)
+	config.InitConfig(cfg)
+
+	service = apianime.NewAnimeFlv()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", corsMiddleware(handleHealth))
+	mux.HandleFunc("/search", corsMiddleware(handleSearch))
+	mux.HandleFunc("/anime", corsMiddleware(handleAnimeInfo))
+	mux.HandleFunc("/links", corsMiddleware(handleLinks))
+	mux.HandleFunc("/recent/animes", corsMiddleware(handleRecentAnime))
+	mux.HandleFunc("/recent/episodes", corsMiddleware(handleRecentEpisode))
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8000"
+	}
+
+	log.Printf("anim3-api escuchando en puerto %s", port)
+	if err := http.ListenAndServe(":"+port, mux); err != nil {
+		log.Fatalf("error iniciando servidor: %v", err)
+	}
+}
 	episode, err := strconv.ParseUint(episodeStr, 10, 32)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{"'episode' debe ser un número"})
