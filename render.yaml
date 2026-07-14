@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: anim3-api
+    env: go
+    plan: free
+    buildCommand: go build -o anim3-api .
+    startCommand: ./anim3-api
+    healthCheckPath: /health
